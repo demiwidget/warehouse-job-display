@@ -1301,6 +1301,7 @@ class ViewerWindow(QMainWindow):
         self.refresh_in_progress = False
         self.refresh_queued = False
         self.alert_poll_in_progress = False
+        self.alert_refresh_after_ack = False
         self.office_gift_in_progress = False
         self.register_in_progress = False
         self.setWindowTitle(self.config.get("device_name", "Warehouse Viewer"))
@@ -1808,27 +1809,34 @@ class ViewerWindow(QMainWindow):
     def handle_alert_result(self, result):
         self.alert_poll_in_progress = False
         if self.clearing_alerts:
+            self.alert_refresh_after_ack = False
             self.pending_alerts.clear()
             self.remote_alert_queue_remaining = 0
             self.update_notification_queue_badge()
             return
-        if not result.get("ok"):
-            return
 
-        alert = result.get("alert")
-        if not alert:
-            self.remote_alert_queue_remaining = 0
+        if result.get("ok"):
+            alert = result.get("alert")
+            try:
+                self.remote_alert_queue_remaining = max(0, int((alert or {}).get("queue_remaining", 0) or 0))
+            except (TypeError, ValueError):
+                self.remote_alert_queue_remaining = 0
+            if alert:
+                if alert.get("play_sound"):
+                    self.play_alert_sound(alert.get("sound", ""), alert.get("_sound_path"))
+                    alert["_sound_played"] = True
+                # Older Managers omit queue_order: keep the legacy arrival-based
+                # ordering for those alerts, below alerts with a Manager order.
+                self.pending_alerts.insert(0, alert)
+                self.pending_alerts.sort(key=lambda item: item.get("queue_order") or 0, reverse=True)
             self.update_notification_queue_badge()
-            return
-        try:
-            self.remote_alert_queue_remaining = max(0, int(alert.get("queue_remaining", 0) or 0))
-        except Exception:
-            self.remote_alert_queue_remaining = 0
-        if alert.get("play_sound"):
-            self.play_alert_sound(alert.get("sound", ""), alert.get("_sound_path"))
-            alert["_sound_played"] = True
-        self.pending_alerts.insert(0, alert)
-        self.update_notification_queue_badge()
+
+        if self.alert_refresh_after_ack:
+            self.alert_refresh_after_ack = False
+            if not self.maintenance_enabled:
+                self.poll_alerts()
+                return
+        # A failed refresh must not block alerts already fetched by this Pi.
         self.show_next_alert()
 
     def show_next_alert(self):
@@ -1847,7 +1855,7 @@ class ViewerWindow(QMainWindow):
             self.play_alert_sound(alert.get("sound", ""), alert.get("_sound_path"))
 
         if not alert.get("show_popup", True):
-            QTimer.singleShot(0, self.finish_current_alert)
+            QTimer.singleShot(0, self.show_next_alert)
             return
 
         total_notifications = len(self.pending_alerts) + max(0, self.remote_alert_queue_remaining) + 1
@@ -1864,7 +1872,14 @@ class ViewerWindow(QMainWindow):
     def finish_current_alert(self, *_args):
         self.active_alert_dialog = None
         self.update_notification_queue_badge()
-        self.show_next_alert()
+        if self.clearing_alerts or self.maintenance_enabled:
+            return
+        # Fetch the newest alert still on the Manager before opening a local
+        # backlog item. A poll started before OK may have taken an older item.
+        if self.alert_poll_in_progress:
+            self.alert_refresh_after_ack = True
+        else:
+            self.poll_alerts()
 
     def update_notification_queue_badge(self):
         queued_count = len(self.pending_alerts) + max(0, self.remote_alert_queue_remaining)
@@ -1880,6 +1895,7 @@ class ViewerWindow(QMainWindow):
 
     def clear_all_notifications(self):
         self.clearing_alerts = True
+        self.alert_refresh_after_ack = False
         self.pending_alerts.clear()
         self.remote_alert_queue_remaining = 0
         dialog = self.active_alert_dialog

@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 from threading import Event, Lock, RLock, Thread, Timer
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
 import traceback
 from uuid import UUID
 
@@ -171,6 +171,7 @@ class ManagerState:
         self.devices = self.store.load_devices()
         self.commands = {}
         self.alerts = {device_id: [] for device_id in self.devices}
+        self._last_alert_order = 0
         self.webhook_events = {}
         self.webhook_item_batches = {}
         self.webhook_batch_generation = 0
@@ -1183,8 +1184,7 @@ class ManagerState:
                 "play_sound": True,
                 "sound": sound_name,
             }
-            for device_id in recipient_ids:
-                self.alerts.setdefault(device_id, []).append(dict(alert))
+            self._enqueue_alert(alert, recipient_ids)
             self.office_gift_last_sent[sender_device_id] = now
             sender_name = str(sender.get("name") or sender_device_id)
 
@@ -1528,6 +1528,15 @@ class ManagerState:
             )
             self.log_exception("OS Updates", "OS update rollout failed", error)
 
+    def _enqueue_alert(self, alert, device_ids):
+        """Stamp notifications once in Manager enqueue order. Caller holds self.lock."""
+        if not device_ids:
+            return
+        self._last_alert_order = max(self._last_alert_order + 1, time_ns())
+        for device_id in device_ids:
+            queued = dict(alert, queue_order=self._last_alert_order)
+            self.alerts.setdefault(str(device_id), []).append(queued)
+
     def poll_alert(self, device_id):
         with self.lock:
             queue = self.alerts.setdefault(str(device_id), [])
@@ -1764,11 +1773,9 @@ class ManagerState:
             with self.lock:
                 for alert in deliverable:
                     routed = set(self._alert_target_device_ids(alert, self.devices, settings))
-                    for device_id in sorted(selected_targets & routed):
-                        queued = dict(alert)
-                        queued["notification_source"] = "webhook"
-                        self.alerts.setdefault(device_id, []).append(queued)
-                        queued_count += 1
+                    targets = sorted(selected_targets & routed)
+                    self._enqueue_alert(dict(alert, notification_source="webhook"), targets)
+                    queued_count += len(targets)
             self.log_activity(
                 "Webhooks",
                 (
@@ -1997,11 +2004,9 @@ class ManagerState:
                         "target_ids": sorted(device_ids),
                     }
                 )
-                for device_id in device_ids:
-                    queue = self.alerts.setdefault(str(device_id), [])
-                    queue.append(dict(alert))
-                    target_ids.add(str(device_id))
-                    queued_count += 1
+                self._enqueue_alert(alert, device_ids)
+                target_ids.update(str(device_id) for device_id in device_ids)
+                queued_count += len(device_ids)
         delivery_label = "delivery" if queued_count == 1 else "deliveries"
         self.log_activity(
             "Notifications",
@@ -2045,9 +2050,7 @@ class ManagerState:
             return False, "Enter some notification text first."
 
         with self.lock:
-            for device_id in target_ids:
-                queue = self.alerts.setdefault(str(device_id), [])
-                queue.append(dict(alert))
+            self._enqueue_alert(alert, target_ids)
 
         self.log_activity(
             "Notifications",
