@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 
 import requests
 
-from manager_app.api_metrics import CURRENT_RMS_API_COUNTER
+from manager_app.api_metrics import CURRENT_RMS_API_COUNTER, CurrentRMSRateLimitError
 
 from manager_app.inspection_metrics import InspectionMetrics
 
@@ -165,11 +165,15 @@ class CurrentRMSClient:
 
     def get(self, path, **kwargs):
         CURRENT_RMS_API_COUNTER.record()
-        return requests.get(
+        response = requests.get(
             f"{self.api_base}/{str(path or '').lstrip('/')}",
             headers=self.headers(),
             **kwargs,
         )
+        CURRENT_RMS_API_COUNTER.observe_response(response)
+        if response.status_code == 429:
+            raise CurrentRMSRateLimitError("Current RMS returned HTTP 429; waiting for the rate limit to reset.", response=response)
+        return response
 
     def test_connection(self):
         if not self.configured:
@@ -262,6 +266,8 @@ class CurrentRMSClient:
                     detail = future.result()
                     if isinstance(detail, dict) and detail:
                         detail_by_id[opportunity_id] = detail
+                except CurrentRMSRateLimitError:
+                    raise
                 except Exception:
                     errors += 1
 
@@ -741,6 +747,11 @@ class DashboardBuilder:
             self._last_error = ""
             self._payloads = payloads
             return payloads, alerts
+        except CurrentRMSRateLimitError as error:
+            self._last_error = str(error)
+            if self._payloads is None:
+                self._payloads = self._payloads_with_notice(self._last_error)
+            return self._payloads, []
         except Exception as error:
             self._last_error = str(error)
             self._payloads = self._payloads_with_notice(f"Current RMS sync failed: {error}")
@@ -789,6 +800,8 @@ class DashboardBuilder:
                 per_page=quarantine_settings.get("per_page", 100),
                 max_pages=quarantine_settings.get("max_pages", 20),
             )
+        except CurrentRMSRateLimitError:
+            raise
         except Exception as error:
             return {"quarantines": [], "meta": {"error": str(error), "total_row_count": 0}}
 
@@ -1682,6 +1695,8 @@ class DashboardBuilder:
         if key not in item_cache:
             try:
                 item_cache[key] = client.fetch_opportunity_items(opportunity_id)
+            except CurrentRMSRateLimitError:
+                raise
             except Exception:
                 item_cache[key] = []
         return item_cache[key]
@@ -1708,6 +1723,8 @@ class DashboardBuilder:
                 key = futures[future]
                 try:
                     item_cache[key] = future.result()
+                except CurrentRMSRateLimitError:
+                    raise
                 except Exception:
                     item_cache[key] = []
 
@@ -1733,6 +1750,8 @@ class DashboardBuilder:
                 key = futures[future]
                 try:
                     product_cache[key] = future.result()
+                except CurrentRMSRateLimitError:
+                    raise
                 except Exception:
                     product_cache[key] = {}
 

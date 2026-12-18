@@ -19,7 +19,7 @@ from uuid import UUID
 
 from app_version import CURRENT_VERSION
 from manager_app.activity_log import ActivityLog
-from manager_app.current_rms import ALL_DEPARTMENT_TARGET, NO_DEPARTMENT_TARGET, DashboardBuilder
+from manager_app.current_rms import ALL_DEPARTMENT_TARGET, NO_DEPARTMENT_TARGET, CurrentRMSClient, DashboardBuilder
 from manager_app.api_metrics import CURRENT_RMS_API_COUNTER
 from manager_app.daily_quote import DailyQuoteService
 from manager_app.email_alerts import alert_email_enabled, send_alert_email, send_test_email
@@ -628,6 +628,20 @@ class ManagerState:
             level="info" if success else "error",
         )
         return success, message
+
+    def refresh_api_quota(self):
+        settings = self.store.load_settings()
+        if self.is_night_sleep_due(settings):
+            return
+        client = CurrentRMSClient(settings)
+        if not client.configured:
+            return
+        try:
+            response = client.get("opportunities", params={"page": 1, "per_page": 1}, timeout=15)
+            response.raise_for_status()
+        except Exception as error:
+            if CURRENT_RMS_API_COUNTER.mark_quota_error(error):
+                self.log_activity("Current RMS", f"API quota check unavailable: {error}", level="warning")
 
     def test_email_alerts(self, alerts_settings=None):
         with self.lock:

@@ -139,7 +139,7 @@ DEFAULT_SETTINGS = {
         },
     },
     "alerts": {
-        "poll_seconds": 60,
+        "poll_seconds": 300,
         "startup_sound_suppress_seconds": 20,
         "quiet_hours_start": 21,
         "quiet_hours_end": 7,

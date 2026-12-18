@@ -12,6 +12,8 @@ from time import monotonic, sleep
 
 import requests
 
+from manager_app.api_metrics import CurrentRMSRateLimitError
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 INSPECTION_CACHE_FILE = PROJECT_ROOT / "manager_data" / "inspection_metrics.json"
@@ -492,13 +494,10 @@ class InspectionMetrics:
                     timeout=30,
                 )
                 self.last_request_at = monotonic()
-                if response.status_code == 429:
-                    reset = safe_int(response.headers.get("X-RateLimit-Reset"), 0)
-                    wait_seconds = max(5, min(65, reset - int(datetime.now().timestamp()))) if reset else 15
-                    sleep(wait_seconds)
-                    continue
                 response.raise_for_status()
                 return response.json()
+            except CurrentRMSRateLimitError:
+                raise
             except (requests.RequestException, ValueError) as error:
                 last_error = error
                 if attempt < 2:

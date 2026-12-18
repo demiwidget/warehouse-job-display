@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from manager_app.backend import ApiQuotaMonitorThread, DashboardMonitorThread
+from manager_app.api_quota import format_current_rms_quota
 from manager_app.scan_leaderboard import MAX_MANUAL_SCAN_QUANTITY
 from manager_app.server import ServerThread
 from manager_app.settings_store import DATA_DIR, DEFAULT_SETTINGS, PROJECT_ROOT
@@ -472,24 +474,6 @@ def safe_emit(signal, payload):
         signal.emit(payload)
     except RuntimeError:
         pass
-
-
-class DashboardMonitorThread(Thread):
-    def __init__(self, state):
-        super().__init__(daemon=True)
-        self.state = state
-        self.stop_event = Event()
-
-    def run(self):
-        while not self.stop_event.is_set():
-            try:
-                self.state.refresh_dashboard()
-                settings = self.state.get_settings(include_secret=True)
-                interval = max(5, int(settings.get("alerts", {}).get("poll_seconds", 60)))
-            except Exception as error:
-                self.state.log_exception("Manager", "Background dashboard monitor failed", error)
-                interval = 30
-            self.stop_event.wait(interval)
 
 
 class UpdateMonitorThread(Thread):
@@ -1450,7 +1434,7 @@ class AlertsTab(QWidget):
         form = QFormLayout()
         self.poll_seconds_input = QSpinBox()
         self.poll_seconds_input.setRange(5, 3600)
-        self.poll_seconds_input.setValue(int(settings.get("poll_seconds", 60)))
+        self.poll_seconds_input.setValue(int(settings.get("poll_seconds", 300)))
         self.startup_suppress_input = QSpinBox()
         self.startup_suppress_input.setRange(0, 300)
         self.startup_suppress_input.setValue(int(settings.get("startup_sound_suppress_seconds", 20)))
@@ -1464,7 +1448,7 @@ class AlertsTab(QWidget):
         self.history_limit_input.setRange(10, 5000)
         self.history_limit_input.setValue(int(settings.get("history_limit", 500)))
 
-        form.addRow("Refresh Current RMS every (sec)", self.poll_seconds_input)
+        form.addRow("Full dashboard refresh (sec; 300 = 5 min)", self.poll_seconds_input)
         form.addRow("Suppress startup sounds for (sec)", self.startup_suppress_input)
         form.addRow("Quiet hours start (24h)", self.quiet_start_input)
         form.addRow("Quiet hours end (24h)", self.quiet_end_input)
@@ -2231,8 +2215,6 @@ class OverviewPage(QWidget):
         latest_version = str(update_status.get("latest_version") or "unknown")
         local_version = str(update_status.get("local_version") or manager_status.get("version") or "unknown")
         api_calls = manager_status.get("api_calls", {}) if isinstance(manager_status.get("api_calls"), dict) else {}
-        api_recent = int(api_calls.get("last_minute", 0) or 0)
-        api_limit = int(api_calls.get("rate_limit", 60) or 60)
         manager_problem = str(manager_status.get("backend_service", "")).lower() in {"failed", "inactive"}
         sleep_active = bool((manager_status.get("night_sleep") or {}).get("active"))
 
@@ -2260,8 +2242,7 @@ class OverviewPage(QWidget):
             "Update Available" if update_status.get("manager_update_available") else "Current",
             (
                 f"GitHub v{latest_version} | Manager v{local_version}\n"
-                f"Current RMS: {int(api_calls.get('today', 0) or 0):,} requests today | "
-                f"{api_recent}/{api_limit} rolling 60s"
+                f"{format_current_rms_quota(api_calls)}"
             ),
             "warn" if update_status.get("manager_update_available") else "good",
         )
@@ -2958,9 +2939,7 @@ class ManagerPiTab(QWidget):
             f"v{local}",
             (
                 f"GitHub latest: v{latest}\n"
-                f"Current RMS: {int((status.get('api_calls') or {}).get('today', 0) or 0):,} requests today | "
-                f"{int((status.get('api_calls') or {}).get('last_minute', 0) or 0)}/"
-                f"{int((status.get('api_calls') or {}).get('rate_limit', 60) or 60)} rolling 60s"
+                f"{format_current_rms_quota(status.get('api_calls') or {})}"
             ),
             "warn" if update_status.get("manager_update_available") else "good",
         )
@@ -4761,10 +4740,12 @@ def main():
     install_exception_hooks(state)
     server = ServerThread(state)
     monitor = DashboardMonitorThread(state)
+    quota_monitor = ApiQuotaMonitorThread(state)
     update_monitor = UpdateMonitorThread(state)
     daily_quote_monitor = DailyQuoteMonitorThread(state)
     server.start()
     monitor.start()
+    quota_monitor.start()
     update_monitor.start()
     daily_quote_monitor.start()
 
@@ -4784,6 +4765,7 @@ def main():
         return 1
     finally:
         monitor.stop_event.set()
+        quota_monitor.stop_event.set()
         update_monitor.stop_event.set()
         daily_quote_monitor.stop_event.set()
 

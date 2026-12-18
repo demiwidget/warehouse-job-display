@@ -51,6 +51,7 @@ except Exception:
     fcntl = None
 
 from app_version import CURRENT_VERSION, sync_config_version
+from manager_app.api_quota import format_current_rms_quota
 from pi_audio import apply_audio_preferences, audio_health_report, sync_audio_config
 from pi_identity import normalize_compact_layout, normalize_display_scale, registration_id, registration_payload
 from pi_maintenance import reconcile_night_sleep_config
@@ -1774,7 +1775,7 @@ class ViewerWindow(QMainWindow):
         self.compact_screen_label.setText(screen_title)
         parts = [f"v{self.config.get('version', 'unknown')}"]
         api_calls = getattr(self, "current_api_calls", {}) or {}
-        parts.append(f"RMS {int(api_calls.get('today', 0) or 0):,} today")
+        parts.append(format_current_rms_quota(api_calls, compact=True))
         if refreshed_at:
             parts.append(refreshed_at)
         if self.compact_layout_mode == "auto":
@@ -2197,13 +2198,7 @@ class ViewerWindow(QMainWindow):
     def apply_screen_bundle(self, bundle):
         self.current_api_calls = bundle.get("api_calls", {}) if isinstance(bundle.get("api_calls", {}), dict) else {}
         if hasattr(self, "api_calls_label"):
-            today_calls = int(self.current_api_calls.get("today", 0) or 0)
-            minute_calls = int(self.current_api_calls.get("last_minute", 0) or 0)
-            rate_limit = int(self.current_api_calls.get("rate_limit", 60) or 60)
-            self.api_calls_label.setText(
-                f"Current RMS requests: {today_calls:,} today  |  "
-                f"{minute_calls}/{rate_limit} rolling 60s"
-            )
+            self.api_calls_label.setText(format_current_rms_quota(self.current_api_calls))
         today = bundle.get("today", {"title": "Today", "summary": {}, "out_rows": [], "in_rows": []})
         tomorrow = bundle.get("tomorrow", {"title": "Tomorrow", "summary": {}, "out_rows": [], "in_rows": []})
         prep = bundle.get("prep", {"title": "Prep", "summary": {}, "rows": []})

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import CURRENT_VERSION
+from manager_app.api_quota import format_current_rms_quota
 
 
 BACKEND_URL = "http://127.0.0.1:8765"
@@ -873,10 +874,7 @@ class ManagerStatusWindow(QMainWindow):
         self.version_metric.set_content(
             f"v{CURRENT_VERSION}",
             (
-                f"GitHub latest: v{latest_version}  |  Current RMS: "
-                f"{int(api_calls.get('today', 0) or 0):,} today  |  "
-                f"{int(api_calls.get('last_minute', 0) or 0)}/"
-                f"{int(api_calls.get('rate_limit', 60) or 60)} rolling 60s"
+                f"GitHub latest: v{latest_version}  |  {format_current_rms_quota(api_calls)}"
             ),
             "warn" if latest_version != CURRENT_VERSION else "good",
         )
